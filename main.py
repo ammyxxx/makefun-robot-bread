@@ -1,94 +1,125 @@
-import os
-from PIL import Image, ImageDraw
+import os, struct, zlib, math
 
 W = H = 1024
-img = Image.new("RGB", (W, H), (148, 175, 190))
-d = ImageDraw.Draw(img, "RGBA")
-INK = (28, 42, 52)
+px = bytearray(W * H * 3)
 
-# cold backdrop: wall panels + warm spotlight behind robot
-for x in range(0, W, 128):
-    d.line([(x, 0), (x, 820)], fill=(120, 150, 168, 120), width=4)
-d.rectangle([0, 820, W, H], fill=(96, 122, 138))
-d.ellipse([90, 40, 934, 940], fill=(214, 230, 238, 90))
+def setp(x, y, c):
+    if 0 <= x < W and 0 <= y < H:
+        i = (y * W + x) * 3
+        px[i:i+3] = bytes(c)
 
-# floor shadow
-d.ellipse([150, 905, 880, 985], fill=(0, 0, 0, 55))
+def rect(x0, y0, x1, y1, c):
+    for y in range(max(0, y0), min(H, y1)):
+        row = bytes(c) * (min(W, x1) - max(0, x0))
+        i = (y * W + max(0, x0)) * 3
+        px[i:i+len(row)] = row
 
-# legs and feet (subject fills ~80% of frame)
-for x in (395, 565):
-    d.rounded_rectangle([x, 790, x + 65, 925], 28, fill=(92, 116, 130), outline=INK, width=7)
-    d.rounded_rectangle([x - 35, 910, x + 115, 965], 26, fill=(52, 72, 86), outline=INK, width=7)
+def ellipse(cx, cy, rx, ry, c):
+    for y in range(cy - ry, cy + ry + 1):
+        t = (y - cy) / ry
+        if abs(t) > 1:
+            continue
+        dx = int(rx * math.sqrt(1 - t * t))
+        rect(cx - dx, y, cx + dx, y + 1, c)
+
+def rrect(x0, y0, x1, y1, r, c):
+    rect(x0 + r, y0, x1 - r, y1, c)
+    rect(x0, y0 + r, x1, y1 - r, c)
+    for cx, cy in ((x0+r, y0+r), (x1-r, y0+r), (x0+r, y1-r), (x1-r, y1-r)):
+        ellipse(cx, cy, r, r, c)
+
+def line(x0, y0, x1, y1, w, c):
+    n = max(abs(x1-x0), abs(y1-y0), 1)
+    for i in range(n + 1):
+        ellipse(int(x0 + (x1-x0)*i/n), int(y0 + (y1-y0)*i/n), w, w, c)
+
+def ring(cx, cy, r, w, c):
+    for a in range(0, 360, 2):
+        ellipse(int(cx + r*math.cos(math.radians(a))), int(cy + r*math.sin(math.radians(a))), w, w, c)
+
+# background gradient + floor
+for y in range(H):
+    t = y / H
+    rect(0, y, W, y + 1, (int(203-30*t), int(213-25*t), int(225-15*t)))
+rect(0, 880, W, H, (148, 163, 184))
+line(0, 880, W, 880, 3, (100, 116, 139))
+
+INK = (30, 36, 43)
+WHITE = (248, 250, 252)
+GREY = (203, 213, 225)
+
+# antenna
+line(512, 105, 512, 160, 7, INK)
+ellipse(512, 92, 26, 26, (244, 114, 182))
+ring(512, 92, 26, 3, INK)
+
+# arms behind tray
+line(330, 620, 235, 700, 34, GREY)
+line(694, 620, 789, 700, 34, GREY)
+line(330, 620, 235, 700, 4, INK)
+line(694, 620, 789, 700, 4, INK)
 
 # body
-d.rounded_rectangle([250, 455, 775, 840], 105, fill=(232, 238, 240), outline=INK, width=11)
-d.rounded_rectangle([375, 545, 650, 730], 55, fill=(245, 197, 66), outline=INK, width=8)
-d.ellipse([478, 590, 548, 660], fill=(232, 92, 52), outline=INK, width=6)
+rrect(322, 470, 702, 930, 70, INK)
+rrect(330, 478, 694, 922, 64, WHITE)
+ellipse(512, 820, 90, 60, (224, 242, 254))
+ring(512, 820, 55, 5, (56, 189, 248))
 
-# arms holding tray out front
-d.line([(270, 560), (150, 720), (235, 790)], fill=INK, width=76, joint="curve")
-d.line([(270, 560), (150, 720), (235, 790)], fill=(120, 144, 156), width=58, joint="curve")
-d.line([(755, 560), (875, 720), (790, 790)], fill=INK, width=76, joint="curve")
-d.line([(755, 560), (875, 720), (790, 790)], fill=(120, 144, 156), width=58, joint="curve")
-
-# lopsided burnt loaf: tall left, slumped right, dark crust
-d.polygon([(300, 760), (310, 650), (390, 585), (520, 565), (640, 600),
-           (725, 670), (735, 760)], fill=(196, 118, 58), outline=INK, width=10)
-d.polygon([(330, 735), (345, 660), (420, 610), (530, 598), (630, 628),
-           (695, 680), (700, 735)], fill=(226, 158, 86))
-# burnt patches
-for cx, cy, rx, ry in [(430, 625, 85, 38), (620, 650, 70, 32), (520, 600, 60, 26)]:
-    d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=(92, 52, 30, 190))
-# cracks
-for pts in [[(400, 620), (440, 650), (425, 690), (465, 720)],
-            [(545, 605), (575, 640), (555, 675), (590, 710)],
-            [(650, 640), (625, 670), (650, 705)]]:
-    d.line(pts, fill=(62, 34, 20), width=9, joint="curve")
-
-# baking tray under loaf
-d.polygon([(215, 760), (810, 760), (770, 825), (255, 825)], fill=(70, 88, 102), outline=INK, width=9)
-d.line([(235, 782), (790, 782)], fill=(170, 190, 200), width=7)
-
-# hands gripping tray edges
-for cx in (225, 800):
-    d.ellipse([cx - 48, 740, cx + 48, 836], fill=(176, 190, 197), outline=INK, width=8)
-
-# neck and big head
-d.rectangle([465, 410, 560, 480], fill=(92, 116, 130), outline=INK, width=7)
-d.rounded_rectangle([195, 130, 830, 465], 125, fill=(248, 250, 250), outline=INK, width=12)
-for x in (140, 830):
-    d.rounded_rectangle([x, 260, x + 55, 385], 22, fill=(255, 122, 84), outline=INK, width=8)
-# chef hat, slightly crooked
-for cx, cy, r in [(360, 115, 72), (465, 78, 88), (575, 108, 68)]:
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 255, 255), outline=INK, width=8)
-d.polygon([(320, 150), (625, 128), (630, 198), (325, 220)], fill=(255, 255, 255), outline=INK, width=8)
+# head
+rrect(292, 150, 732, 470, 90, INK)
+rrect(300, 158, 724, 462, 84, WHITE)
+ellipse(285, 310, 34, 60, (148, 163, 184))
+ellipse(739, 310, 34, 60, (148, 163, 184))
 
 # face screen
-d.rounded_rectangle([265, 205, 760, 420], 90, fill=(30, 44, 54), outline=INK, width=8)
-# proud-but-sheepish eyes: raised inner brows, glancing at bread
-d.line([(350, 245), (445, 272)], fill=(255, 213, 79), width=14)
-d.line([(675, 245), (580, 272)], fill=(255, 213, 79), width=14)
-for cx in (405, 620):
-    d.ellipse([cx - 46, 278, cx + 46, 368], fill=(128, 222, 234))
-    d.ellipse([cx - 16, 318, cx + 20, 358], fill=(20, 34, 44))
-    d.ellipse([cx - 8, 288, cx + 14, 312], fill=(255, 255, 255))
-# wobbly proud smile
-d.arc([455, 330, 575, 425], 20, 160, fill=(255, 213, 79), width=14)
-d.line([(560, 392), (592, 378)], fill=(255, 213, 79), width=12)
-# embarrassed cheeks + sweat drop
-for cx in (320, 705):
-    d.ellipse([cx - 40, 360, cx + 40, 405], fill=(255, 120, 110, 200))
-d.polygon([(735, 225), (712, 275), (758, 275)], fill=(128, 222, 234), outline=INK, width=5)
+rrect(360, 215, 664, 420, 60, (15, 23, 42))
+# eyes: happy arcs
+for cx in (450, 574):
+    for a in range(200, 341, 3):
+        ellipse(int(cx + 34*math.cos(math.radians(a))), int(320 + 30*math.sin(math.radians(a))), 8, 8, (34, 211, 238))
+# raised brow + sweat
+line(420, 255, 480, 240, 6, (34, 211, 238))
+ellipse(640, 255, 13, 20, (125, 211, 252))
+# crooked proud mouth
+for a in range(15, 166, 3):
+    ellipse(int(512 + 52*math.cos(math.radians(a))), int(345 + 34*math.sin(math.radians(a))), 7, 7, (251, 191, 36))
+# blush
+ellipse(400, 365, 30, 15, (251, 113, 133))
+ellipse(624, 365, 30, 15, (251, 113, 133))
 
-# smoke wisps from burnt loaf
-for x in (420, 520, 620):
-    d.arc([x - 30, 490, x + 30, 570], 270, 90, fill=(70, 82, 92, 210), width=11)
-    d.arc([x - 24, 435, x + 24, 505], 90, 270, fill=(70, 82, 92, 160), width=10)
+# tray
+rrect(212, 688, 812, 730, 20, INK)
+rrect(220, 694, 804, 724, 16, (71, 85, 105))
+ellipse(235, 705, 42, 34, WHITE)
+ellipse(789, 705, 42, 34, WHITE)
+ring(235, 705, 40, 3, INK)
+ring(789, 705, 40, 3, INK)
 
-# flour dust puffs
-for cx, cy, r in [(150, 600, 36), (885, 590, 42), (185, 480, 25), (850, 465, 28)]:
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 255, 255, 180))
+# lopsided burnt bread on tray
+ellipse(512, 640, 205, 92, INK)
+ellipse(512, 632, 196, 84, (180, 83, 9))
+ellipse(450, 600, 130, 55, (217, 119, 6))
+ellipse(600, 650, 90, 42, (146, 64, 14))
+for cx, cy, r in ((430, 615, 34), (545, 590, 26), (625, 640, 30)):
+    ellipse(cx, cy, r, int(r*0.6), (41, 23, 14))
+for x0, y0, x1, y1 in ((400, 600, 470, 625), (500, 585, 570, 610), (580, 625, 650, 645)):
+    line(x0, y0, x1, y1, 6, (253, 230, 138))
 
-out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-os.makedirs(out_dir, exist_ok=True)
-img.save(os.path.join(out_dir, "entry.png"))
+# smoke curls rising beside the head
+for cx, cy in ((255, 520), (769, 520), (512, 505)):
+    ring(cx, cy, 24, 5, (100, 116, 139))
+    ring(cx, cy - 44, 16, 4, (148, 163, 184))
+
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+
+raw = b"".join(b"\x00" + bytes(px[y*W*3:(y+1)*W*3]) for y in range(H))
+png = (b"\x89PNG\r\n\x1a\n"
+       + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+       + chunk(b"IDAT", zlib.compress(raw, 9))
+       + chunk(b"IEND", b""))
+
+out = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+os.makedirs(out, exist_ok=True)
+with open(os.path.join(out, "entry.png"), "wb") as f:
+    f.write(png)
